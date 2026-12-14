@@ -35,7 +35,7 @@
   .why { color:var(--muted); font-size:12px; max-width:420px; }
   .tablewrap { overflow-x:auto; }
   .pill { font-size:11px; padding:1px 7px; border-radius:999px; background:#21262d; }
-  .pill.crypto { color:var(--blue); } .pill.meme { color:var(--violet); }
+  .pill.crypto { color:var(--blue); } .pill.meme { color:var(--violet); } .pill.sniper { color:#f0883e; }
   .news li { margin:0 0 6px; } .news { padding-left:18px; margin:0; }
   .warn { background:#3d2e00; border:1px solid var(--amber); color:#f0d88a; border-radius:8px; padding:8px 12px; margin:8px 0; }
   .empty { color:var(--muted); padding:8px 0; }
@@ -90,26 +90,28 @@ function render(d) {
   const k = [
     ["Alpaca crypto (paper)", alpEq != null ? money(alpEq) : "unreachable", alpEq != null ? money(alpEq - d.alpaca_start, true) + " since start" : "", alpEq - d.alpaca_start],
     ["Meme coins (simulated)", money(memeEq), money(memeEq - d.meme_start, true) + " since start", memeEq - d.meme_start],
+    ...(d.sniper_live ? [["Launch sniper (simulated)", money(d.sniper_equity), money(d.sniper_equity - d.sniper_start, true) + " since start" + (d.watcher ? ` · checked ${d.watcher.last_loop_et.slice(11)} ET` : ""), d.sniper_equity - d.sniper_start]] : []),
     ["Open trades", open.length, open.length ? money(openUpl, true) + " unrealized" : "none open", openUpl],
-    ["Closed today", money(today, true), "realized, both books", today],
+    ["Closed today", money(today, true), "realized, all books", today],
     ["Win rate", closed.length ? Math.round(wins / closed.length * 100) + "%" : "–", `${wins} of ${closed.length} closed trades`, null],
-    ["Realized all-time", money(sum(closed), true), `crypto ${money(sum(book("crypto")), true)} · meme ${money(sum(book("meme")), true)}`, sum(closed)],
+    ["Realized all-time", money(sum(closed), true), `crypto ${money(sum(book("crypto")), true)} · meme ${money(sum(book("meme")), true)}` + (d.sniper_live ? ` · sniper ${money(sum(book("sniper")), true)}` : ""), sum(closed)],
   ];
   $("kpis").innerHTML = k.map(([l, v, s, n]) => `<div class="kpi"><div class="label">${l}</div><div class="value ${n == null ? "" : cls(n)}">${v}</div><div class="sub ${n == null ? "muted" : cls(n)}">${s}</div></div>`).join("");
 
   // equity curve from realized P&L
   const curve = b => {
-    const start = b === "crypto" ? d.alpaca_start : d.meme_start;
+    const start = b === "crypto" ? d.alpaca_start : b === "sniper" ? d.sniper_start : d.meme_start;
     const pts = book(b).filter(t => t.closed_ms).sort((a, c) => a.closed_ms - c.closed_ms);
     const first = Math.min(...tr.filter(t => t.book === b && t.opened_ms).map(t => t.opened_ms), d.updated_ms);
     let v = start; const out = [{x: first, y: start}];
     pts.forEach(t => { v += t.pnl; out.push({x: t.closed_ms, y: v}); });
-    out.push({x: d.updated_ms, y: b === "crypto" ? (alpEq ?? v) : memeEq});
+    out.push({x: d.updated_ms, y: b === "crypto" ? (alpEq ?? v) : b === "sniper" ? d.sniper_equity : memeEq});
     return out;
   };
   charts.push(new Chart($("equity"), {type: "line", data: {datasets: [
       {label: "Alpaca crypto", data: curve("crypto"), borderColor: "#58a6ff", stepped: true, pointRadius: 2},
-      {label: "Meme coins (simulated)", data: curve("meme"), borderColor: "#bc8cff", stepped: true, pointRadius: 2}]},
+      {label: "Meme coins (simulated)", data: curve("meme"), borderColor: "#bc8cff", stepped: true, pointRadius: 2},
+      ...(d.sniper_live ? [{label: "Launch sniper (simulated)", data: curve("sniper"), borderColor: "#f0883e", stepped: true, pointRadius: 2}] : [])]},
     options: {responsive: true, interaction: {mode: "nearest", intersect: false},
       scales: {x: {type: "time"}, y: {ticks: {callback: v => "$" + v.toLocaleString()}}},
       plugins: {tooltip: {callbacks: {label: c => `${c.dataset.label}: ${money(c.parsed.y)}`}}}}}));
@@ -125,7 +127,7 @@ function render(d) {
   const box = $("charts"); box.innerHTML = "";
   Object.entries(d.charts).forEach(([key, c]) => {
     if (!c.points.length) return;
-    const match = t => c.book === "crypto" ? t.book === "crypto" && t.symbol === key : t.book === "meme" && t.venue === "kraken" && "meme:" + t.symbol === key;
+    const match = t => c.book === "crypto" ? t.book === "crypto" && t.symbol === key : (t.book === "meme" || t.book === "sniper") && t.venue === "kraken" && "meme:" + t.symbol === key;
     const ts = tr.filter(match), x0 = c.points[0][0];
     const buys = ts.filter(t => t.opened_ms >= x0 && t.entry).map(t => ({x: t.opened_ms, y: t.entry}));
     const sells = ts.filter(t => t.closed_ms >= x0 && t.exit).map(t => ({x: t.closed_ms, y: t.exit}));
