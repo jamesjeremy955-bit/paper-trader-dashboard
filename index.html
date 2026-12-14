@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crypto paper trader</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+<style>
+  :root { --bg:#0d1117; --panel:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e;
+          --up:#3fb950; --down:#f85149; --blue:#58a6ff; --amber:#d29922; --violet:#bc8cff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  header { padding:20px 24px 8px; display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 16px; }
+  h1 { font-size:20px; margin:0; }
+  .muted { color:var(--muted); }
+  .badge { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
+  main { padding:8px 24px 40px; max-width:1400px; margin:0 auto; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; margin:12px 0 20px; }
+  .kpi { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+  .kpi .label { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.04em; }
+  .kpi .value { font-size:24px; font-weight:600; margin-top:4px; font-variant-numeric:tabular-nums; }
+  .kpi .sub { font-size:12px; margin-top:2px; }
+  .up { color:var(--up); } .down { color:var(--down); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  h2 { font-size:15px; margin:0 0 12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:12px; }
+  .chartbox { border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .chartbox h3 { font-size:13px; margin:0 0 6px; display:flex; justify-content:space-between; }
+  .chartbox canvas { height:200px !important; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  td.num, th.num { text-align:right; }
+  .why { color:var(--muted); font-size:12px; max-width:420px; }
+  .tablewrap { overflow-x:auto; }
+  .pill { font-size:11px; padding:1px 7px; border-radius:999px; background:#21262d; }
+  .pill.crypto { color:var(--blue); } .pill.meme { color:var(--violet); }
+  .news li { margin:0 0 6px; } .news { padding-left:18px; margin:0; }
+  .warn { background:#3d2e00; border:1px solid var(--amber); color:#f0d88a; border-radius:8px; padding:8px 12px; margin:8px 0; }
+  .empty { color:var(--muted); padding:8px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Crypto paper trader</h1>
+  <span class="badge">PAPER MONEY + SIMULATED · NOT REAL FUNDS</span>
+  <span class="muted" id="updated"></span>
+</header>
+<main>
+  <div id="warnings"></div>
+  <div class="kpis" id="kpis"></div>
+
+  <section><h2>Account value over time</h2><canvas id="equity" height="90"></canvas>
+    <div class="muted" style="font-size:12px;margin-top:6px">Built from closed trades (realized P&amp;L) plus the current value of open positions. Alpaca crypto starts at $100,000 and the simulated meme record starts at $100,000.</div></section>
+
+  <section><h2>Open trades</h2><div class="tablewrap" id="open"></div></section>
+
+  <section><h2>Price charts (last 72 hours, hourly)</h2>
+    <div class="muted" style="font-size:12px;margin-bottom:8px">▲ green = buy, ▼ red = sell. Dashed lines show stop (red) and target (green) for open trades.</div>
+    <div class="grid" id="charts"></div></section>
+
+  <section><h2>Closed trades</h2><div class="tablewrap" id="closed"></div></section>
+
+  <section><h2>Crypto headlines (last 12 hours)</h2><ul class="news" id="news"></ul></section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const money = (x, sign) => x == null ? "–" : (sign && x >= 0 ? "+" : x < 0 ? "−" : "") + "$" + Math.abs(x).toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+const price = x => x == null ? "–" : x >= 1 ? x.toLocaleString(undefined, {maximumFractionDigits:4}) : Number(x).toPrecision(5);
+const cls = x => x == null ? "" : x >= 0 ? "up" : "down";
+const when = ms => ms ? new Date(ms).toLocaleString(undefined, {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"}) : "–";
+Chart.defaults.color = "#8b949e"; Chart.defaults.borderColor = "#30363d"; Chart.defaults.font.size = 11;
+let charts = [];
+
+function render(d) {
+  charts.forEach(c => c.destroy()); charts = [];
+  $("updated").textContent = "Updated " + when(d.updated_ms) + " (refreshes after every hourly run)";
+  $("warnings").innerHTML = (d.errors || []).map(e => `<div class="warn">⚠️ ${esc(e)}</div>`).join("");
+
+  const tr = d.trades, closed = tr.filter(t => t.status === "closed" && t.pnl != null), open = tr.filter(t => ["open","pending","exiting"].includes(t.status));
+  const book = b => closed.filter(t => t.book === b);
+  const sum = a => a.reduce((s, t) => s + t.pnl, 0);
+  const wins = closed.filter(t => t.pnl > 0).length;
+  const dayStart = new Date(); dayStart.setHours(0,0,0,0);
+  const today = sum(closed.filter(t => t.closed_ms >= dayStart.getTime()));
+  const openUpl = open.reduce((s, t) => s + (t.upl || 0), 0);
+  const alpEq = d.alpaca_equity, memeEq = d.meme_equity;
+  const k = [
+    ["Alpaca crypto (paper)", alpEq != null ? money(alpEq) : "unreachable", alpEq != null ? money(alpEq - d.alpaca_start, true) + " since start" : "", alpEq - d.alpaca_start],
+    ["Meme coins (simulated)", money(memeEq), money(memeEq - d.meme_start, true) + " since start", memeEq - d.meme_start],
+    ["Open trades", open.length, open.length ? money(openUpl, true) + " unrealized" : "none open", openUpl],
+    ["Closed today", money(today, true), "realized, both books", today],
+    ["Win rate", closed.length ? Math.round(wins / closed.length * 100) + "%" : "–", `${wins} of ${closed.length} closed trades`, null],
+    ["Realized all-time", money(sum(closed), true), `crypto ${money(sum(book("crypto")), true)} · meme ${money(sum(book("meme")), true)}`, sum(closed)],
+  ];
+  $("kpis").innerHTML = k.map(([l, v, s, n]) => `<div class="kpi"><div class="label">${l}</div><div class="value ${n == null ? "" : cls(n)}">${v}</div><div class="sub ${n == null ? "muted" : cls(n)}">${s}</div></div>`).join("");
+
+  // equity curve from realized P&L
+  const curve = b => {
+    const start = b === "crypto" ? d.alpaca_start : d.meme_start;
+    const pts = book(b).filter(t => t.closed_ms).sort((a, c) => a.closed_ms - c.closed_ms);
+    const first = Math.min(...tr.filter(t => t.book === b && t.opened_ms).map(t => t.opened_ms), d.updated_ms);
+    let v = start; const out = [{x: first, y: start}];
+    pts.forEach(t => { v += t.pnl; out.push({x: t.closed_ms, y: v}); });
+    out.push({x: d.updated_ms, y: b === "crypto" ? (alpEq ?? v) : memeEq});
+    return out;
+  };
+  charts.push(new Chart($("equity"), {type: "line", data: {datasets: [
+      {label: "Alpaca crypto", data: curve("crypto"), borderColor: "#58a6ff", stepped: true, pointRadius: 2},
+      {label: "Meme coins (simulated)", data: curve("meme"), borderColor: "#bc8cff", stepped: true, pointRadius: 2}]},
+    options: {responsive: true, interaction: {mode: "nearest", intersect: false},
+      scales: {x: {type: "time"}, y: {ticks: {callback: v => "$" + v.toLocaleString()}}},
+      plugins: {tooltip: {callbacks: {label: c => `${c.dataset.label}: ${money(c.parsed.y)}`}}}}}));
+
+  // open trades table
+  $("open").innerHTML = open.length ? `<table><tr><th>Book</th><th>Coin</th><th class="num">Entry</th><th class="num">Now</th><th class="num">Stop</th><th class="num">Target</th><th class="num">Unrealized</th><th>Opened</th><th>Why</th></tr>` +
+    open.map(t => `<tr><td><span class="pill ${t.book}">${t.book}</span></td><td><b>${esc(t.symbol)}</b>${t.venue ? ` <span class="muted">${esc(t.venue)}</span>` : ""}<div class="muted">${esc(t.status)}</div></td>
+      <td class="num">${price(t.entry)}</td><td class="num">${price(t.now)}</td><td class="num down">${price(t.stop)}</td><td class="num up">${price(t.target)}</td>
+      <td class="num ${cls(t.upl)}">${money(t.upl, true)}</td><td>${when(t.opened_ms)}</td><td class="why">${esc(t.why)}</td></tr>`).join("") + "</table>"
+    : `<div class="empty">No open trades right now. Most hours the trader passes.</div>`;
+
+  // price charts
+  const box = $("charts"); box.innerHTML = "";
+  Object.entries(d.charts).forEach(([key, c]) => {
+    if (!c.points.length) return;
+    const match = t => c.book === "crypto" ? t.book === "crypto" && t.symbol === key : t.book === "meme" && t.venue === "kraken" && "meme:" + t.symbol === key;
+    const ts = tr.filter(match), x0 = c.points[0][0];
+    const buys = ts.filter(t => t.opened_ms >= x0 && t.entry).map(t => ({x: t.opened_ms, y: t.entry}));
+    const sells = ts.filter(t => t.closed_ms >= x0 && t.exit).map(t => ({x: t.closed_ms, y: t.exit}));
+    const op = ts.find(t => ["open","pending","exiting"].includes(t.status));
+    const last = c.points[c.points.length - 1][1], chg = (last / c.points[0][1] - 1) * 100;
+    const el = document.createElement("div"); el.className = "chartbox";
+    el.innerHTML = `<h3><span>${esc(c.label)} ${op ? '<span class="pill ' + c.book + '">open</span>' : ""}</span><span class="${cls(chg)}">${price(last)} · ${chg >= 0 ? "+" : ""}${chg.toFixed(1)}%</span></h3><canvas></canvas>`;
+    box.appendChild(el);
+    const flat = (y, color) => ({data: [{x: x0, y}, {x: d.updated_ms, y}], borderColor: color, borderDash: [5, 4], pointRadius: 0, borderWidth: 1});
+    const ds = [{data: c.points.map(([x, y]) => ({x, y})), borderColor: c.book === "crypto" ? "#58a6ff" : "#bc8cff", pointRadius: 0, borderWidth: 1.5, tension: .2},
+      {data: buys, type: "scatter", pointStyle: "triangle", pointRadius: 7, backgroundColor: "#3fb950", borderColor: "#3fb950"},
+      {data: sells, type: "scatter", pointStyle: "triangle", rotation: 180, pointRadius: 7, backgroundColor: "#f85149", borderColor: "#f85149"}];
+    if (op && op.stop) ds.push(flat(op.stop, "#f85149"));
+    if (op && op.target) ds.push(flat(op.target, "#3fb950"));
+    charts.push(new Chart(el.querySelector("canvas"), {type: "line", data: {datasets: ds},
+      options: {responsive: true, maintainAspectRatio: false, plugins: {legend: {display: false}, tooltip: {callbacks: {label: c => price(c.parsed.y)}}},
+        scales: {x: {type: "time", ticks: {maxTicksLimit: 5}}, y: {ticks: {callback: price}}}}}));
+  });
+  if (!box.children.length) box.innerHTML = `<div class="empty">No price history available.</div>`;
+
+  // closed trades
+  const cs = closed.slice().sort((a, b) => (b.closed_ms || 0) - (a.closed_ms || 0));
+  $("closed").innerHTML = cs.length ? `<table><tr><th>Closed</th><th>Book</th><th>Coin</th><th class="num">Entry</th><th class="num">Exit</th><th>Reason</th><th class="num">P&amp;L</th><th class="num">%</th><th>Why bought</th></tr>` +
+    cs.map(t => `<tr><td>${when(t.closed_ms)}</td><td><span class="pill ${t.book}">${t.book}</span></td><td><b>${esc(t.symbol)}</b></td><td class="num">${price(t.entry)}</td><td class="num">${price(t.exit)}</td>
+      <td>${esc(t.exit_reason)}</td><td class="num ${cls(t.pnl)}">${money(t.pnl, true)}</td><td class="num ${cls(t.pnl_pct)}">${t.pnl_pct == null ? "–" : (t.pnl_pct >= 0 ? "+" : "") + t.pnl_pct.toFixed(1) + "%"}</td><td class="why">${esc(t.why)}</td></tr>`).join("") + "</table>"
+    : `<div class="empty">No closed trades yet.</div>`;
+
+  $("news").innerHTML = (d.news || []).map(n => `<li><span class="muted">${when(n.ms)} · ${esc(n.src)}</span> — ${esc(n.title)}</li>`).join("") || `<li class="muted">No headlines.</li>`;
+}
+
+async function load() {
+  try { render(await (await fetch("data.json?t=" + Date.now())).json()); }
+  catch (e) { $("warnings").innerHTML = `<div class="warn">Couldn't load data.json: ${esc(e)}</div>`; }
+}
+load(); setInterval(load, 5 * 60 * 1000);
+</script>
+</body>
+</html>
